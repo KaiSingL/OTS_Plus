@@ -787,8 +787,8 @@ function highlightNonTodayStartTime() {
                         fieldDay === now.getDate();
 
         if (!isToday) {
-            startTimeField.style.color = '#b33a3a';
-            startTimeField.style.backgroundColor = '#fff0f0';
+            startTimeField.style.setProperty('color', '#b33a3a', 'important');
+            startTimeField.style.setProperty('background-color', '#fff0f0', 'important');
         } else {
             startTimeField.style.removeProperty('color');
             startTimeField.style.removeProperty('background-color');
@@ -797,6 +797,7 @@ function highlightNonTodayStartTime() {
 
     applyHighlight();
     startTimeField.addEventListener('change', applyHighlight);
+    startTimeField.addEventListener('input', applyHighlight);
 
     const observer = new MutationObserver(() => applyHighlight());
     observer.observe(startTimeField, { attributes: true, attributeFilter: ['value'] });
