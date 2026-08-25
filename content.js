@@ -42,6 +42,21 @@ const FIELD_SELECTORS = {
 
 const STORAGE_KEY_LAST_CLAIM_DATE = 'azotsLastClaimDate';
 
+// Favicon injection (applies to every /hkots/* page)
+const FAVICON_PATH = 'icons/ots_icon.png';
+
+function injectFavicon() {
+    const existingIcons = document.querySelectorAll('link[rel~="icon"]');
+    existingIcons.forEach(link => link.remove());
+
+    const link = document.createElement('link');
+    link.rel = 'icon';
+    link.type = 'image/png';
+    link.href = chrome.runtime.getURL(FAVICON_PATH);
+    (document.head || document.documentElement).appendChild(link);
+    _debugLog('[AzOTS Plus Debug] Favicon injected:', link.href);
+}
+
 // DOM Helpers (migrated from stylesheet IIFE)
 
 function addClass(element, className) {
@@ -1346,6 +1361,9 @@ function injectIndexPageLogUserButton(userId) {
 _debugLog('[AzOTS Plus Debug] Content script loaded on HKOTS page:', window.location.href);
 
 (async function() {
+    // Inject favicon on every page (site has none)
+    injectFavicon();
+
     // Apply base styling immediately
     preparePage();
 

@@ -21,6 +21,7 @@ Chrome extension (Manifest V3) that injects custom UI into an internal JSP times
 - **Custom locations**: If a location isn't found in the dropdown, code falls back to selecting "OTH" and fills a description input. Editing this logic requires understanding both paths.
 - **Form field names are hardcoded**: See `FIELD_SELECTORS` constant in `content.js`. Field names like `LOC_FR`, `LOC_ID`, `PROJ_ID`, `JOB_ID`, `AMT` are specific to the target JSP forms.
 - **Date format**: The target system uses `MM/dd/yyyy HH:mm`; the content script converts from HTML date/time inputs to this format.
+- **Favicon injection**: The target site has no favicon, so `injectFavicon()` in `content.js` runs on every `/hkots/*` page (called at the top of the main IIFE, before path routing) and points a `<link rel="icon">` at `icons/ots_icon.png` via `chrome.runtime.getURL`. That file is exposed through `web_accessible_resources` in `manifest.json` — moving it requires updating both places.
 
 ## Testing changes
 
