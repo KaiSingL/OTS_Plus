@@ -915,6 +915,51 @@ function addDateCardPicker() {
 }
 
 // Integrated Picker Functions (for START_TIME and END_TIME)
+
+// Time grid shared by the dropdown, stored-value parsing and the "closest slot
+// not later than now" default. Keep it ascending with a uniform step.
+const PICKER_TIME_OPTIONS = [
+    '09:00', '09:30', '10:00', '10:30', '11:00', '11:30',
+    '12:00', '12:30', '13:00', '13:30', '14:00', '14:30',
+    '15:00', '15:30', '16:00', '16:30', '17:00', '17:30',
+    '18:00', '18:30', '19:00'
+];
+const PICKER_STEP_MINUTES = 30;
+
+// Largest picker slot that is not after `date`, clamped to the 09:00-19:00 grid.
+// 10:47 -> 10:30, exactly 10:30 -> 10:30, 08:59 -> 09:00, 19:40 -> 19:00.
+function floorToPickerTime(date) {
+    const minutes = date.getHours() * 60 + date.getMinutes();
+    const index = Math.floor((minutes - 9 * 60) / PICKER_STEP_MINUTES);
+    const clamped = Math.min(Math.max(index, 0), PICKER_TIME_OPTIONS.length - 1);
+    return PICKER_TIME_OPTIONS[clamped];
+}
+
+// Parse the original field value "MM/DD/YYYY HH:mm" (time optional) into picker
+// values { date: 'YYYY-MM-DD', time: 'HH:mm' }. Returns null when unusable.
+function parsePickerFieldValue(value) {
+    const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/.exec((value || '').trim());
+    if (!match) return null;
+
+    const month = parseInt(match[1], 10);
+    const day = parseInt(match[2], 10);
+    const year = parseInt(match[3], 10);
+    const parsed = new Date(year, month - 1, day);
+    if (parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== day) {
+        return null; // Reject impossible dates like 02/31/2026
+    }
+
+    const result = {
+        date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+        time: ''
+    };
+    if (match[4] !== undefined) {
+        const withTime = new Date(year, month - 1, day, parseInt(match[4], 10), parseInt(match[5], 10));
+        result.time = floorToPickerTime(withTime);
+    }
+    return result;
+}
+
 function addIntegratedPicker(selector, targetName) {
     _debugLog(`[AzOTS Plus Debug] Adding auto-sync integrated picker (static grey 📅) for ${targetName}`);
     const field = document.querySelector(selector);
@@ -967,13 +1012,7 @@ function addIntegratedPicker(selector, targetName) {
     timeSelect.appendChild(defaultOption);
 
     // Time options: 09:00 to 19:00, 30-min increments
-    const timeOptions = [
-        '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', 
-        '12:00', '12:30', '13:00', '13:30', '14:00', '14:30', 
-        '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', 
-        '18:00', '18:30', '19:00'
-    ];
-    timeOptions.forEach(time => {
+    PICKER_TIME_OPTIONS.forEach(time => {
         const option = document.createElement('option');
         option.value = time;
         option.text = time;
@@ -990,7 +1029,7 @@ function addIntegratedPicker(selector, targetName) {
     // Event listeners for toggle
     pickerButton.addEventListener('click', (e) => {
         e.stopPropagation();
-        togglePopup(popup);
+        togglePopup(popup, field, targetName);
     });
 
     // Auto-sync on change (updates original field)
@@ -1007,77 +1046,45 @@ function addIntegratedPicker(selector, targetName) {
         }
     });
 
-    // Initial parse from original field value if populated
+    // Initial parse from original field value if populated.
+    // Times are floored onto the grid so the picker never shows a slot later
+    // than the value actually stored in the field.
     if (field.value) {
-        const parts = field.value.split(' ');
-        if (parts[0]) {
-            const dateParts = parts[0].split('/'); // MM/DD/YYYY -> YYYY-MM-DD
-            if (dateParts.length === 3) {
-                dateInput.value = `${dateParts[2]}-${dateParts[0].padStart(2, '0')}-${dateParts[1].padStart(2, '0')}`;
-            }
+        const initial = parsePickerFieldValue(field.value);
+        if (initial) {
+            dateInput.value = initial.date;
+            if (initial.time) timeSelect.value = initial.time;
+            _debugLog(`[AzOTS Plus Debug] Parsed initial value for ${targetName}: ${field.value} -> ${initial.date} ${initial.time}`);
+        } else {
+            _debugWarn(`[AzOTS Plus Debug] Unparseable initial value '${field.value}' in ${targetName}; picker left empty`);
         }
-        if (parts[1]) {
-            const validTime = timeOptions.find(t => t === parts[1]);
-            if (validTime) {
-                timeSelect.value = validTime;
-            } else {
-                const timeParts = parts[1].split(':');
-                if (timeParts.length === 2) {
-                    const totalMin = parseInt(timeParts[0], 10) * 60 + parseInt(timeParts[1], 10);
-                    const roundedMin = Math.round(totalMin / 30) * 30;
-                    const hh = String(Math.floor(roundedMin / 60)).padStart(2, '0');
-                    const mm = String(roundedMin % 60).padStart(2, '0');
-                    const rounded = `${hh}:${mm}`;
-                    const nearest = timeOptions.find(t => t === rounded);
-                    if (nearest) {
-                        timeSelect.value = nearest;
-                        _debugWarn(`[AzOTS Plus Debug] Time '${parts[1]}' in ${targetName} rounded to nearest 30-min interval: ${nearest}`);
-                    } else {
-                        _debugWarn(`[AzOTS Plus Debug] Invalid time '${parts[1]}' in ${targetName}; using default`);
-                    }
-                } else {
-                    _debugWarn(`[AzOTS Plus Debug] Invalid time '${parts[1]}' in ${targetName}; using default`);
-                }
-            }
-        }
-        _debugLog(`[AzOTS Plus Debug] Parsed initial value for ${targetName}: ${field.value}`);
     }
 
     _debugLog(`[AzOTS Plus Debug] Static grey 📅 integrated picker added for ${targetName} (original field preserved)`);
 }
 
-function togglePopup(popup) {
+function togglePopup(popup, field, targetName) {
     const isVisible = popup.classList.contains('show');
     popup.classList.toggle('show', !isVisible);
     if (!isVisible) {
         const dateInput = popup.querySelector('input[type="date"]');
         const timeSelect = popup.querySelector('select.azots-time-part');
         dateInput.focus(); // Accessibility: Focus on date input when opening
-        
-        // Set date to today when popup opens
-        const today = new Date();
-        const year = today.getFullYear();
-        const month = String(today.getMonth() + 1).padStart(2, '0');
-        const day = String(today.getDate()).padStart(2, '0');
-        dateInput.value = `${year}-${month}-${day}`;
-        
-        // Set default time to the closest available option
-        const currentHour = today.getHours();
-        const currentMinute = today.getMinutes();
-        let defaultTime = '09:00'; // Default to 9:00 AM
-        
-        // If current time is within working hours (9:00-19:00), use the closest 30-minute interval
-        if (currentHour >= 9 && currentHour < 19) {
-            const roundedMinutes = Math.round(currentMinute / 30) * 30;
-            const adjustedHour = currentHour + (roundedMinutes >= 60 ? 1 : 0);
-            const adjustedMinutes = roundedMinutes % 60;
-            
-            if (adjustedHour < 19) {
-                defaultTime = `${String(adjustedHour).padStart(2, '0')}:${String(adjustedMinutes).padStart(2, '0')}`;
-            }
+
+        // Seed from the field's current value so opening the picker never
+        // silently rewrites an existing date/time. Empty or unparseable fields
+        // fall back to today + the closest slot not later than the current time.
+        const existing = parsePickerFieldValue(field ? field.value : '');
+        if (existing) {
+            dateInput.value = existing.date;
+            timeSelect.value = existing.time || floorToPickerTime(new Date());
+            _debugLog(`[AzOTS Plus Debug] ${targetName} picker seeded from field '${field.value}' -> ${dateInput.value} ${timeSelect.value}`);
+        } else {
+            const now = new Date();
+            dateInput.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+            timeSelect.value = floorToPickerTime(now);
+            _debugLog(`[AzOTS Plus Debug] ${targetName} picker defaulted to ${dateInput.value} ${timeSelect.value}`);
         }
-        
-        timeSelect.value = defaultTime;
     }
     _debugLog(`[AzOTS Plus Debug] Popup toggled: ${!isVisible ? 'opened' : 'closed'}`);
 }
