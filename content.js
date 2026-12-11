@@ -820,6 +820,27 @@ function highlightNonTodayStartTime() {
     _debugLog('[AzOTS Plus Debug] START_TIME date highlight initialized');
 }
 
+// The JSP locks the time fields through setReadOnly(), which runs from
+// validateLoc() (LOC_ID 6 / OFC) and whenever the record's state changes. That
+// only stops typing - the picker's JS writes still go through - so the fields
+// look frozen. Clear it and keep it cleared; setReadOnly() assigns the .readOnly
+// property, which reflects to the attribute, so an observer sees it.
+function keepTimeFieldsEditable() {
+    [FIELD_SELECTORS.START_TIME, FIELD_SELECTORS.END_TIME].forEach(selector => {
+        const field = document.querySelector(selector);
+        if (!field) return;
+
+        const unlock = () => {
+            if (!field.hasAttribute('readonly')) return;
+            field.removeAttribute('readonly');
+            _debugLog(`[AzOTS Plus Debug] Cleared readonly on ${field.name}`);
+        };
+
+        unlock();
+        new MutationObserver(unlock).observe(field, { attributes: true, attributeFilter: ['readonly'] });
+    });
+}
+
 function initLogUserPage(config) {
     _debugLog('[AzOTS Plus Debug] Detected ots002_log_user.jsp, initializing UI');
     _debugLog('[AzOTS Plus Debug] Config.presets on initial load:', config.presets);
@@ -841,6 +862,9 @@ function initLogUserPage(config) {
         formTable.style.width = '100%';
         _debugLog('[AzOTS Plus Debug] Set form table width to 100%');
     }
+
+    // Let the time fields be typed into (the JSP marks them readonly)
+    keepTimeFieldsEditable();
 
     // Highlight START_TIME if date is not today
     highlightNonTodayStartTime();
@@ -925,6 +949,9 @@ const PICKER_TIME_OPTIONS = [
     '18:00', '18:30', '19:00'
 ];
 const PICKER_STEP_MINUTES = 30;
+// How often the popup re-reads the field to catch programmatic writes that fire
+// no event and touch no attribute (IS.BOI().setValue() on the HKOTS form).
+const PICKER_SYNC_INTERVAL_MS = 500;
 
 // Largest picker slot that is not after `date`, clamped to the 09:00-19:00 grid.
 // 10:47 -> 10:30, exactly 10:30 -> 10:30, 08:59 -> 09:00, 19:40 -> 19:00.
@@ -958,6 +985,28 @@ function parsePickerFieldValue(value) {
         result.time = floorToPickerTime(withTime);
     }
     return result;
+}
+
+// Mirror the original field's value into the popup inputs. Off-grid times snap
+// down to the previous slot; an empty or unparseable field falls back to today +
+// the closest slot not later than now. The field itself is only ever written by
+// the popup's own change handlers, never here.
+function seedPickerFromField(dateInput, timeSelect, field, targetName) {
+    const existing = parsePickerFieldValue(field ? field.value : '');
+    if (existing) {
+        if (dateInput.value !== existing.date) dateInput.value = existing.date;
+        const time = existing.time || floorToPickerTime(new Date());
+        if (timeSelect.value !== time) timeSelect.value = time;
+        _debugLog(`[AzOTS Plus Debug] ${targetName} picker seeded from field '${field ? field.value : ''}' -> ${dateInput.value} ${timeSelect.value}`);
+        return;
+    }
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const time = floorToPickerTime(now);
+    if (dateInput.value !== today) dateInput.value = today;
+    if (timeSelect.value !== time) timeSelect.value = time;
+    _debugLog(`[AzOTS Plus Debug] ${targetName} picker defaulted to ${today} ${time}`);
 }
 
 function addIntegratedPicker(selector, targetName) {
@@ -1046,19 +1095,23 @@ function addIntegratedPicker(selector, targetName) {
         }
     });
 
-    // Initial parse from original field value if populated.
-    // Times are floored onto the grid so the picker never shows a slot later
-    // than the value actually stored in the field.
-    if (field.value) {
-        const initial = parsePickerFieldValue(field.value);
-        if (initial) {
-            dateInput.value = initial.date;
-            if (initial.time) timeSelect.value = initial.time;
-            _debugLog(`[AzOTS Plus Debug] Parsed initial value for ${targetName}: ${field.value} -> ${initial.date} ${initial.time}`);
-        } else {
-            _debugWarn(`[AzOTS Plus Debug] Unparseable initial value '${field.value}' in ${targetName}; picker left empty`);
-        }
-    }
+    // Seed the popup from the field, then keep the two in step afterwards.
+    seedPickerFromField(dateInput, timeSelect, field, targetName);
+
+    // The page writes START_TIME/END_TIME through IS.BOI().setValue(), which sets
+    // the .value property only - no input/change event, no attribute change - so
+    // poll for it. Never re-seed while the popup is open: the user may have
+    // picked a date but not a time yet, and syncing would discard that choice.
+    let lastSeenValue = field.value;
+    const syncFromField = () => {
+        if (popup.classList.contains('show')) return;
+        if (field.value === lastSeenValue) return;
+        lastSeenValue = field.value;
+        seedPickerFromField(dateInput, timeSelect, field, targetName);
+    };
+    field.addEventListener('input', syncFromField);
+    field.addEventListener('change', syncFromField);
+    setInterval(syncFromField, PICKER_SYNC_INTERVAL_MS);
 
     _debugLog(`[AzOTS Plus Debug] Static grey 📅 integrated picker added for ${targetName} (original field preserved)`);
 }
@@ -1072,19 +1125,8 @@ function togglePopup(popup, field, targetName) {
         dateInput.focus(); // Accessibility: Focus on date input when opening
 
         // Seed from the field's current value so opening the picker never
-        // silently rewrites an existing date/time. Empty or unparseable fields
-        // fall back to today + the closest slot not later than the current time.
-        const existing = parsePickerFieldValue(field ? field.value : '');
-        if (existing) {
-            dateInput.value = existing.date;
-            timeSelect.value = existing.time || floorToPickerTime(new Date());
-            _debugLog(`[AzOTS Plus Debug] ${targetName} picker seeded from field '${field.value}' -> ${dateInput.value} ${timeSelect.value}`);
-        } else {
-            const now = new Date();
-            dateInput.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-            timeSelect.value = floorToPickerTime(now);
-            _debugLog(`[AzOTS Plus Debug] ${targetName} picker defaulted to ${dateInput.value} ${timeSelect.value}`);
-        }
+        // rewrites an existing date/time the user has not touched.
+        seedPickerFromField(dateInput, timeSelect, field, targetName);
     }
     _debugLog(`[AzOTS Plus Debug] Popup toggled: ${!isVisible ? 'opened' : 'closed'}`);
 }
