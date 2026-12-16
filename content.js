@@ -841,6 +841,48 @@ function keepTimeFieldsEditable() {
     });
 }
 
+// Before a session is open the page itself stamps START_TIME with the exact
+// current time (setTimeIN() -> registerTime("1") reading LONGTIME). Snap that
+// load-time stamp down onto the picker grid once, so the field and the picker
+// agree from the first paint and the submitted start time is the floored slot.
+// Only values matching the page's own stamp are touched, so manual edits are left
+// alone. Returns true once there is nothing left to watch for.
+function snapAutoStampedStartTime() {
+    const state = document.querySelector('input[name="STATE"]');
+    const longTime = document.querySelector('input[name="LONGTIME"]');
+    const field = document.querySelector(FIELD_SELECTORS.START_TIME);
+    if (!state || state.value !== '0' || !longTime || !field) return false;
+
+    const stamp = parsePickerFieldDateTime(longTime.value);
+    const current = parsePickerFieldDateTime(field.value);
+    if (!stamp || !stamp.time || !current || !current.time) return false;
+    if (stamp.date !== current.date || stamp.time !== current.time) return false;
+
+    const hour = parseInt(stamp.time.slice(0, 2), 10);
+    const minute = parseInt(stamp.time.slice(3), 10);
+    const snapped = floorToPickerTime(new Date(2000, 0, 1, hour, minute));
+    if (snapped === current.time) return true; // already on the grid
+
+    const [year, month, day] = current.date.split('-');
+    field.value = `${month}/${day}/${year} ${snapped}`;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    _debugLog(`[AzOTS Plus Debug] Snapped auto-stamped START_TIME ${current.date} ${current.time} -> ${snapped}`);
+    return true;
+}
+
+// Either script can initialise first, so re-check on the picker sync cadence for
+// a short window instead of guessing at load order.
+function watchAutoStampedStartTime() {
+    if (snapAutoStampedStartTime()) return;
+    const deadline = Date.now() + 15000;
+    const timer = setInterval(() => {
+        const state = document.querySelector('input[name="STATE"]');
+        if ((state && state.value !== '0') || Date.now() > deadline || snapAutoStampedStartTime()) {
+            clearInterval(timer);
+        }
+    }, PICKER_SYNC_INTERVAL_MS);
+}
+
 function initLogUserPage(config) {
     _debugLog('[AzOTS Plus Debug] Detected ots002_log_user.jsp, initializing UI');
     _debugLog('[AzOTS Plus Debug] Config.presets on initial load:', config.presets);
@@ -865,6 +907,9 @@ function initLogUserPage(config) {
 
     // Let the time fields be typed into (the JSP marks them readonly)
     keepTimeFieldsEditable();
+
+    // Replace the page's load-time current-time stamp with the floored slot
+    watchAutoStampedStartTime();
 
     // Highlight START_TIME if date is not today
     highlightNonTodayStartTime();
@@ -962,10 +1007,11 @@ function floorToPickerTime(date) {
     return PICKER_TIME_OPTIONS[clamped];
 }
 
-// Parse the original field value "MM/DD/YYYY HH:mm" (time optional) into picker
-// values { date: 'YYYY-MM-DD', time: 'HH:mm' }. Returns null when unusable.
-function parsePickerFieldValue(value) {
-    const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/.exec((value || '').trim());
+// Parse "MM/DD/YYYY HH:mm" - or the page's hidden LONGTIME form
+// "MM/dd/yyyy hh:mm AM" - into exact picker parts { date: 'YYYY-MM-DD',
+// time: 'HH:mm' }. time is '' when absent or invalid; null when the date is unusable.
+function parsePickerFieldDateTime(value) {
+    const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*([AaPp][Mm]))?)?/.exec((value || '').trim());
     if (!match) return null;
 
     const month = parseInt(match[1], 10);
@@ -981,10 +1027,28 @@ function parsePickerFieldValue(value) {
         time: ''
     };
     if (match[4] !== undefined) {
-        const withTime = new Date(year, month - 1, day, parseInt(match[4], 10), parseInt(match[5], 10));
-        result.time = floorToPickerTime(withTime);
+        let hour = parseInt(match[4], 10);
+        const minute = parseInt(match[5], 10);
+        const meridiem = match[6] ? match[6].toLowerCase() : null;
+        if (meridiem) {
+            if (hour < 1 || hour > 12) hour = -1;
+            else if (meridiem === 'am') hour = hour === 12 ? 0 : hour;
+            else hour = hour === 12 ? 12 : hour + 12;
+        }
+        if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+            result.time = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+        }
     }
     return result;
+}
+
+// Same as parsePickerFieldDateTime, with the time snapped down onto the grid.
+function parsePickerFieldValue(value) {
+    const parsed = parsePickerFieldDateTime(value);
+    if (!parsed || !parsed.time) return parsed;
+    const hour = parseInt(parsed.time.slice(0, 2), 10);
+    const minute = parseInt(parsed.time.slice(3), 10);
+    return { date: parsed.date, time: floorToPickerTime(new Date(2000, 0, 1, hour, minute)) };
 }
 
 // Mirror the original field's value into the popup inputs. Off-grid times snap
