@@ -774,50 +774,63 @@ async function initCreateClaimPage(config) {
     enableDisabledClaimControls();
 }
 
-function highlightNonTodayStartTime() {
-    const startTimeField = document.querySelector(FIELD_SELECTORS.START_TIME);
-    if (!startTimeField) {
-        _debugWarn('[AzOTS Plus Debug] START_TIME field not found for date highlight');
-        return;
-    }
+function todayYmd() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
 
-    function applyHighlight() {
-        const val = startTimeField.value;
-        if (!val) {
-            startTimeField.style.removeProperty('color');
-            startTimeField.style.removeProperty('background-color');
-            return;
-        }
-        const parts = val.split(' ');
-        const dateParts = parts[0].split('/');
-        if (dateParts.length !== 3) return;
-
-        const fieldMonth = parseInt(dateParts[0], 10);
-        const fieldDay = parseInt(dateParts[1], 10);
-        const fieldYear = parseInt(dateParts[2], 10);
-
-        const now = new Date();
-        const isToday = fieldYear === now.getFullYear() &&
-                        fieldMonth === (now.getMonth() + 1) &&
-                        fieldDay === now.getDate();
-
-        if (!isToday) {
-            startTimeField.style.setProperty('color', '#b33a3a', 'important');
-            startTimeField.style.setProperty('background-color', '#fff0f0', 'important');
-        } else {
-            startTimeField.style.removeProperty('color');
-            startTimeField.style.removeProperty('background-color');
+// The record date the page is showing, from the hidden DATE form field
+// ("MMDDYYYY") that the date-card picker also rewrites. Falls back to today when
+// absent or invalid.
+function getPageDateYmd() {
+    const dateField = document.querySelector('input[name="DATE"]');
+    const raw = dateField ? dateField.value.trim() : '';
+    const match = /^(\d{2})(\d{2})(\d{4})$/.exec(raw);
+    if (match) {
+        const month = parseInt(match[1], 10);
+        const day = parseInt(match[2], 10);
+        const year = parseInt(match[3], 10);
+        const parsed = new Date(year, month - 1, day);
+        if (parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day) {
+            return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
         }
     }
+    return todayYmd();
+}
 
-    applyHighlight();
-    startTimeField.addEventListener('change', applyHighlight);
-    startTimeField.addEventListener('input', applyHighlight);
+// Flag START_TIME / END_TIME in red whenever their date is not the page's record
+// date (e.g. the load-time stamp still carrying today's date on another day's record).
+function highlightOffPageDateTimes() {
+    [FIELD_SELECTORS.START_TIME, FIELD_SELECTORS.END_TIME].forEach(selector => {
+        const field = document.querySelector(selector);
+        if (!field) return;
 
-    const observer = new MutationObserver(() => applyHighlight());
-    observer.observe(startTimeField, { attributes: true, attributeFilter: ['value'] });
+        function applyHighlight() {
+            const parsed = parsePickerFieldDateTime(field.value);
+            if (!parsed) {
+                field.style.removeProperty('color');
+                field.style.removeProperty('background-color');
+                return;
+            }
 
-    _debugLog('[AzOTS Plus Debug] START_TIME date highlight initialized');
+            if (parsed.date !== getPageDateYmd()) {
+                field.style.setProperty('color', '#b33a3a', 'important');
+                field.style.setProperty('background-color', '#fff0f0', 'important');
+            } else {
+                field.style.removeProperty('color');
+                field.style.removeProperty('background-color');
+            }
+        }
+
+        applyHighlight();
+        field.addEventListener('change', applyHighlight);
+        field.addEventListener('input', applyHighlight);
+
+        const observer = new MutationObserver(() => applyHighlight());
+        observer.observe(field, { attributes: true, attributeFilter: ['value'] });
+    });
+
+    _debugLog('[AzOTS Plus Debug] Off-page-date time field highlight initialized');
 }
 
 // The JSP locks the time fields through setReadOnly(), which runs from
@@ -911,8 +924,8 @@ function initLogUserPage(config) {
     // Replace the page's load-time current-time stamp with the floored slot
     watchAutoStampedStartTime();
 
-    // Highlight START_TIME if date is not today
-    highlightNonTodayStartTime();
+    // Highlight START_TIME / END_TIME if their date is not the page's date
+    highlightOffPageDateTimes();
 
     enableDisabledClaimControls();
 
@@ -929,23 +942,10 @@ function addDateCardPicker() {
     if (!lblLongDate) return;
     if (lblLongDate.querySelector('.azots-date-card-picker-btn')) return;
 
-    var dateField = document.querySelector('input[name="DATE"]');
-    var year, month, day;
-    if (dateField && dateField.value && dateField.value.length === 8) {
-        month = parseInt(dateField.value.substring(0, 2), 10);
-        day = parseInt(dateField.value.substring(2, 4), 10);
-        year = parseInt(dateField.value.substring(4, 8), 10);
-    } else {
-        var now = new Date();
-        year = now.getFullYear();
-        month = now.getMonth() + 1;
-        day = now.getDate();
-    }
-
     var dateInput = document.createElement('input');
     dateInput.type = 'date';
     dateInput.className = 'azots-date-card-hidden-date';
-    dateInput.value = year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+    dateInput.value = getPageDateYmd();
 
     var btn = document.createElement('button');
     btn.type = 'button';
@@ -1051,26 +1051,53 @@ function parsePickerFieldValue(value) {
     return { date: parsed.date, time: floorToPickerTime(new Date(2000, 0, 1, hour, minute)) };
 }
 
+// True when the field still holds the JSP's load-time START_TIME stamp: the
+// record has no open session (STATE=0) and the value matches the hidden
+// LONGTIME stamp (or its floored picker slot). That stamp carries today's date
+// even when the page is showing another day's record.
+function isLoadTimeStartStamp(field) {
+    if (!field || field.name !== 'START_TIME') return false;
+    const state = document.querySelector('input[name="STATE"]');
+    const longTime = document.querySelector('input[name="LONGTIME"]');
+    if (!state || state.value !== '0' || !longTime) return false;
+
+    const stamp = parsePickerFieldDateTime(longTime.value);
+    const current = parsePickerFieldDateTime(field.value);
+    if (!stamp || !stamp.time || !current || !current.time) return false;
+    if (stamp.date !== current.date) return false;
+
+    const hour = parseInt(stamp.time.slice(0, 2), 10);
+    const minute = parseInt(stamp.time.slice(3), 10);
+    const floored = floorToPickerTime(new Date(2000, 0, 1, hour, minute));
+    return current.time === stamp.time || current.time === floored;
+}
+
 // Mirror the original field's value into the popup inputs. Off-grid times snap
-// down to the previous slot; an empty or unparseable field falls back to today +
-// the closest slot not later than now. The field itself is only ever written by
-// the popup's own change handlers, never here.
+// down to the previous slot; an empty or unparseable field falls back to the
+// page's record date + the closest slot not later than now. The JSP's load-time
+// stamp shows the page date in the picker too, leaving the field untouched until
+// the user picks a date/time. The field itself is only ever written by the
+// popup's own change handlers, never here.
 function seedPickerFromField(dateInput, timeSelect, field, targetName) {
     const existing = parsePickerFieldValue(field ? field.value : '');
     if (existing) {
-        if (dateInput.value !== existing.date) dateInput.value = existing.date;
+        let date = existing.date;
+        if (isLoadTimeStartStamp(field)) {
+            const pageDate = getPageDateYmd();
+            if (pageDate !== date) date = pageDate;
+        }
+        if (dateInput.value !== date) dateInput.value = date;
         const time = existing.time || floorToPickerTime(new Date());
         if (timeSelect.value !== time) timeSelect.value = time;
         _debugLog(`[AzOTS Plus Debug] ${targetName} picker seeded from field '${field ? field.value : ''}' -> ${dateInput.value} ${timeSelect.value}`);
         return;
     }
 
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const time = floorToPickerTime(now);
-    if (dateInput.value !== today) dateInput.value = today;
+    const pageDate = getPageDateYmd();
+    const time = floorToPickerTime(new Date());
+    if (dateInput.value !== pageDate) dateInput.value = pageDate;
     if (timeSelect.value !== time) timeSelect.value = time;
-    _debugLog(`[AzOTS Plus Debug] ${targetName} picker defaulted to ${today} ${time}`);
+    _debugLog(`[AzOTS Plus Debug] ${targetName} picker defaulted to ${pageDate} ${time}`);
 }
 
 function addIntegratedPicker(selector, targetName) {
