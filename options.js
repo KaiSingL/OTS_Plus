@@ -6,6 +6,12 @@ const _debugError = (...args) => { if (AZOTS_DEBUG) console.error(...args); };
 document.addEventListener('DOMContentLoaded', () => {
   _debugLog('DOM content loaded, initializing settings page');
 
+  const snapAutoStartToggle = document.getElementById('snap-auto-start');
+  const timeFieldsEditableSelect = document.getElementById('time-fields-editable');
+  const pickerRangeStartInput = document.getElementById('picker-range-start');
+  const pickerRangeEndInput = document.getElementById('picker-range-end');
+  const pickerStepSlider = document.getElementById('picker-step');
+  const pickerRangeError = document.getElementById('picker-range-error');
   const presetList = document.getElementById('preset-list');
   const addPresetButton = document.getElementById('add-preset');
   const status = document.getElementById('status');
@@ -108,8 +114,50 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // Picker time grid validation, matching content.js
+  const PICKER_STEP_CHOICES = [15, 30, 60];
+  const PICKER_MAX_SLOTS = 96;
+
+  function parseTimeToMinutes(value) {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(typeof value === 'string' ? value : '');
+    return match ? parseInt(match[1], 10) * 60 + parseInt(match[2], 10) : null;
+  }
+
+  function isPickerRangeValid(start, end, stepMinutes) {
+    const startMinutes = parseTimeToMinutes(start);
+    const endMinutes = parseTimeToMinutes(end);
+    if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) return false;
+    if (!PICKER_STEP_CHOICES.includes(stepMinutes)) return false;
+    const slots = Math.floor((endMinutes - startMinutes) / stepMinutes) + 1;
+    return slots >= 2 && slots <= PICKER_MAX_SLOTS;
+  }
+
+  function getPickerStepMinutes() {
+    return PICKER_STEP_CHOICES[parseInt(pickerStepSlider.value, 10)] || defaultSettings.pickerStepMinutes;
+  }
+
+  function setPickerStepMinutes(minutes) {
+    const index = PICKER_STEP_CHOICES.indexOf(minutes);
+    pickerStepSlider.value = String(index >= 0 ? index : 1);
+    pickerStepSlider.dispatchEvent(new Event('input'));
+  }
+
+  function updateStepLabels() {
+    const current = getPickerStepMinutes();
+    pickerStepSlider.parentElement.querySelectorAll('.step-labels span').forEach(span => {
+      span.classList.toggle('active', Number(span.dataset.step) === current);
+    });
+  }
+
   // Save settings to chrome.storage.sync
   function saveSettings() {
+    const pickerStepMinutes = getPickerStepMinutes();
+    if (!isPickerRangeValid(pickerRangeStartInput.value, pickerRangeEndInput.value, pickerStepMinutes)) {
+      pickerRangeError.hidden = false;
+      _debugError('Invalid picker time range, skipping save');
+      return;
+    }
+    pickerRangeError.hidden = true;
     _debugLog('Saving settings...');
       const presets = Array.from(presetList.querySelectorAll('tbody tr')).map(row => {
       const cells = row.querySelectorAll('td');
@@ -154,7 +202,12 @@ document.addEventListener('DOMContentLoaded', () => {
       presets,
       claimTravelPresets,
       claimMealPresets,
-      userId: document.getElementById('user-id').value
+      userId: document.getElementById('user-id').value,
+      snapAutoStartTime: snapAutoStartToggle.checked,
+      timeFieldsEditable: timeFieldsEditableSelect.value,
+      pickerRangeStart: pickerRangeStartInput.value,
+      pickerRangeEnd: pickerRangeEndInput.value,
+      pickerStepMinutes: pickerStepMinutes
     };
     _debugLog(`Settings to save: ${JSON.stringify(newSettings)}`);
     chrome.storage.sync.set({ azotsSettings: newSettings })
@@ -175,7 +228,12 @@ document.addEventListener('DOMContentLoaded', () => {
     presets: [],
     claimTravelPresets: [],
     claimMealPresets: [],
-    userId: ''
+    userId: '',
+    snapAutoStartTime: false,
+    timeFieldsEditable: 'system',
+    pickerRangeStart: '09:00',
+    pickerRangeEnd: '19:00',
+    pickerStepMinutes: 30
   };
 
   chrome.storage.sync.get('azotsSettings')
@@ -197,6 +255,31 @@ document.addEventListener('DOMContentLoaded', () => {
 
       document.getElementById('user-id').value = settings.userId || '';
       document.getElementById('user-id').addEventListener('change', debouncedSave);
+
+      snapAutoStartToggle.checked = settings.snapAutoStartTime === true;
+      snapAutoStartToggle.addEventListener('change', debouncedSave);
+
+      timeFieldsEditableSelect.value = settings.timeFieldsEditable === 'always' ? 'always' : 'system';
+      timeFieldsEditableSelect.addEventListener('change', debouncedSave);
+
+      const step = PICKER_STEP_CHOICES.includes(Number(settings.pickerStepMinutes))
+        ? Number(settings.pickerStepMinutes)
+        : defaultSettings.pickerStepMinutes;
+      const start = parseTimeToMinutes(settings.pickerRangeStart) !== null
+        ? settings.pickerRangeStart
+        : defaultSettings.pickerRangeStart;
+      const end = parseTimeToMinutes(settings.pickerRangeEnd) !== null
+        ? settings.pickerRangeEnd
+        : defaultSettings.pickerRangeEnd;
+      const validRange = isPickerRangeValid(start, end, step);
+      pickerRangeStartInput.value = validRange ? start : defaultSettings.pickerRangeStart;
+      pickerRangeEndInput.value = validRange ? end : defaultSettings.pickerRangeEnd;
+      setPickerStepMinutes(validRange ? step : defaultSettings.pickerStepMinutes);
+      updateStepLabels();
+      pickerRangeStartInput.addEventListener('change', debouncedSave);
+      pickerRangeEndInput.addEventListener('change', debouncedSave);
+      pickerStepSlider.addEventListener('input', updateStepLabels);
+      pickerStepSlider.addEventListener('input', debouncedSave);
     })
     .catch(error => {
       _debugError('Error loading settings from chrome.storage.sync:', error);

@@ -13,8 +13,17 @@ const DEFAULT_SETTINGS = {
     presets: [],
     claimTravelPresets: [],
     claimMealPresets: [],
-    userId: ''
+    userId: '',
+    snapAutoStartTime: false,
+    timeFieldsEditable: 'system',
+    pickerRangeStart: '09:00',
+    pickerRangeEnd: '19:00',
+    pickerStepMinutes: 30
 };
+
+// Picker time grid defaults and limits, shared with the options page.
+const PICKER_STEP_CHOICES = [15, 30, 60];
+const PICKER_MAX_SLOTS = 96;
 
 const PAGE_PATHS = {
     CREATE_CLAIM: '/hkots/create_claim_record.jsp',
@@ -516,6 +525,46 @@ function updateMealClaim(dateStr, fee, preset) {
     setAmt(fee);
 }
 
+// Picker time grid helpers
+function parseTimeToMinutes(value) {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(typeof value === 'string' ? value : '');
+    return match ? parseInt(match[1], 10) * 60 + parseInt(match[2], 10) : null;
+}
+
+function formatMinutes(total) {
+    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+// Slots from start to end stepping by stepMinutes; null when the range or step
+// is unusable (non-ascending, fewer than 2 slots, or too many).
+function buildPickerTimeOptions(start, end, stepMinutes) {
+    const startMinutes = parseTimeToMinutes(start);
+    const endMinutes = parseTimeToMinutes(end);
+    if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) return null;
+    if (!PICKER_STEP_CHOICES.includes(stepMinutes)) return null;
+    const options = [];
+    for (let m = startMinutes; m <= endMinutes; m += stepMinutes) {
+        options.push(formatMinutes(m));
+    }
+    if (options.length < 2 || options.length > PICKER_MAX_SLOTS) return null;
+    return options;
+}
+
+// Invalid or missing stored values fall back to the 09:00-19:00 / 30-minute grid.
+function normalizePickerSettings(settings) {
+    const start = settings.pickerRangeStart;
+    const end = settings.pickerRangeEnd;
+    const stepMinutes = Number(settings.pickerStepMinutes);
+    if (buildPickerTimeOptions(start, end, stepMinutes)) {
+        return { start, end, stepMinutes };
+    }
+    return {
+        start: DEFAULT_SETTINGS.pickerRangeStart,
+        end: DEFAULT_SETTINGS.pickerRangeEnd,
+        stepMinutes: DEFAULT_SETTINGS.pickerStepMinutes
+    };
+}
+
 // Settings Retrieval
 async function retrieveSettingsFromChromeStorage() {
     _debugLog('[AzOTS Plus Debug] Retrieving settings from chrome.storage.sync');
@@ -541,6 +590,12 @@ async function retrieveSettingsFromChromeStorage() {
         settings.claimTravelPresets = Array.isArray(settings.claimTravelPresets) ? settings.claimTravelPresets : [];
         settings.claimMealPresets = Array.isArray(settings.claimMealPresets) ? settings.claimMealPresets : [];
         settings.userId = settings.userId || '';
+        settings.snapAutoStartTime = settings.snapAutoStartTime === true;
+        settings.timeFieldsEditable = settings.timeFieldsEditable === 'always' ? 'always' : 'system';
+        const picker = normalizePickerSettings(settings);
+        settings.pickerRangeStart = picker.start;
+        settings.pickerRangeEnd = picker.end;
+        settings.pickerStepMinutes = picker.stepMinutes;
         _debugLog('[AzOTS Plus Debug] Validated settings:', settings);
         return settings;
     } catch (error) {
@@ -900,6 +955,9 @@ function initLogUserPage(config) {
     _debugLog('[AzOTS Plus Debug] Detected ots002_log_user.jsp, initializing UI');
     _debugLog('[AzOTS Plus Debug] Config.presets on initial load:', config.presets);
 
+    // Apply the user's picker range/step before building the pickers
+    applyPickerConfig(config);
+
     // Add integrated datetime pickers for START_TIME and END_TIME (keeps original visible, adds 📅 button)
     addIntegratedPicker(FIELD_SELECTORS.START_TIME, 'START_TIME');
     addIntegratedPicker(FIELD_SELECTORS.END_TIME, 'END_TIME');
@@ -918,11 +976,17 @@ function initLogUserPage(config) {
         _debugLog('[AzOTS Plus Debug] Set form table width to 100%');
     }
 
-    // Let the time fields be typed into (the JSP marks them readonly)
-    keepTimeFieldsEditable();
+    // Let the time fields be typed into (the JSP marks them readonly) only when
+    // the user opted in; by default the page's readonly behaviour is kept
+    if (config.timeFieldsEditable === 'always') {
+        keepTimeFieldsEditable();
+    }
 
     // Replace the page's load-time current-time stamp with the floored slot
-    watchAutoStampedStartTime();
+    // only when the user opted in
+    if (config.snapAutoStartTime) {
+        watchAutoStampedStartTime();
+    }
 
     // Highlight START_TIME / END_TIME if their date is not the page's date
     highlightOffPageDateTimes();
@@ -986,25 +1050,37 @@ function addDateCardPicker() {
 // Integrated Picker Functions (for START_TIME and END_TIME)
 
 // Time grid shared by the dropdown, stored-value parsing and the "closest slot
-// not later than now" default. Keep it ascending with a uniform step.
-const PICKER_TIME_OPTIONS = [
-    '09:00', '09:30', '10:00', '10:30', '11:00', '11:30',
-    '12:00', '12:30', '13:00', '13:30', '14:00', '14:30',
-    '15:00', '15:30', '16:00', '16:30', '17:00', '17:30',
-    '18:00', '18:30', '19:00'
-];
-const PICKER_STEP_MINUTES = 30;
+// not later than now" default. Built from the user's range/step settings,
+// starting from the 09:00-19:00 / 30-minute default until a page applies config.
+const pickerGrid = {
+    options: buildPickerTimeOptions(
+        DEFAULT_SETTINGS.pickerRangeStart,
+        DEFAULT_SETTINGS.pickerRangeEnd,
+        DEFAULT_SETTINGS.pickerStepMinutes
+    ),
+    startMinutes: parseTimeToMinutes(DEFAULT_SETTINGS.pickerRangeStart),
+    stepMinutes: DEFAULT_SETTINGS.pickerStepMinutes
+};
+
+function applyPickerConfig(config) {
+    const picker = normalizePickerSettings(config);
+    pickerGrid.options = buildPickerTimeOptions(picker.start, picker.end, picker.stepMinutes);
+    pickerGrid.startMinutes = parseTimeToMinutes(picker.start);
+    pickerGrid.stepMinutes = picker.stepMinutes;
+    _debugLog(`[AzOTS Plus Debug] Picker grid ${picker.start}-${picker.end} every ${picker.stepMinutes} min (${pickerGrid.options.length} slots)`);
+}
 // How often the popup re-reads the field to catch programmatic writes that fire
 // no event and touch no attribute (IS.BOI().setValue() on the HKOTS form).
 const PICKER_SYNC_INTERVAL_MS = 500;
 
-// Largest picker slot that is not after `date`, clamped to the 09:00-19:00 grid.
-// 10:47 -> 10:30, exactly 10:30 -> 10:30, 08:59 -> 09:00, 19:40 -> 19:00.
+// Largest picker slot that is not after `date`, clamped to the picker grid.
+// With 09:00-19:00 / 30 min: 10:47 -> 10:30, exactly 10:30 -> 10:30,
+// 08:59 -> 09:00, 19:40 -> 19:00.
 function floorToPickerTime(date) {
     const minutes = date.getHours() * 60 + date.getMinutes();
-    const index = Math.floor((minutes - 9 * 60) / PICKER_STEP_MINUTES);
-    const clamped = Math.min(Math.max(index, 0), PICKER_TIME_OPTIONS.length - 1);
-    return PICKER_TIME_OPTIONS[clamped];
+    const index = Math.floor((minutes - pickerGrid.startMinutes) / pickerGrid.stepMinutes);
+    const clamped = Math.min(Math.max(index, 0), pickerGrid.options.length - 1);
+    return pickerGrid.options[clamped];
 }
 
 // Parse "MM/DD/YYYY HH:mm" - or the page's hidden LONGTIME form
@@ -1141,7 +1217,7 @@ function addIntegratedPicker(selector, targetName) {
     // Time dropdown
     const timeSelect = document.createElement('select');
     timeSelect.className = 'azots-time-part';
-    timeSelect.title = 'Select time (09:00 to 19:00, 30-min steps)';
+    timeSelect.title = `Select time (${pickerGrid.options[0]} to ${pickerGrid.options[pickerGrid.options.length - 1]}, ${pickerGrid.stepMinutes}-min steps)`;
 
     // Default option
     const defaultOption = document.createElement('option');
@@ -1151,8 +1227,8 @@ function addIntegratedPicker(selector, targetName) {
     defaultOption.selected = true;
     timeSelect.appendChild(defaultOption);
 
-    // Time options: 09:00 to 19:00, 30-min increments
-    PICKER_TIME_OPTIONS.forEach(time => {
+    // Time options from the configured range and step
+    pickerGrid.options.forEach(time => {
         const option = document.createElement('option');
         option.value = time;
         option.text = time;
