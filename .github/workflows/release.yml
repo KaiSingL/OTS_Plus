@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Build release archive
         run: |
@@ -30,17 +33,17 @@ jobs:
       - name: Generate release notes
         id: release_notes
         run: |
-          PREV_TAG=$(git tag --sort=-version:refname | head -2 | tail -1)
+          PREV_TAG=$(git tag --sort=-version:refname | grep -vx "$GITHUB_REF_NAME" | head -1 || true)
           if [ -n "$PREV_TAG" ]; then
-            RANGE="${PREV_TAG}..HEAD"
+            echo "## Changes since $PREV_TAG" > /tmp/release-notes.md
+            RANGE=("$PREV_TAG..HEAD")
           else
-            RANGE=""
+            echo "## Changes" > /tmp/release-notes.md
+            RANGE=()
           fi
-          {
-            echo "## Changes since $PREV_TAG"
-            echo ""
-            git log --oneline --no-decorate $RANGE
-          } > /tmp/release-notes.md
+          echo "" >> /tmp/release-notes.md
+          git log --pretty=format:'- %s (%h)' "${RANGE[@]}" >> /tmp/release-notes.md
+          echo "" >> /tmp/release-notes.md
           cat /tmp/release-notes.md
           echo "notes<<EOF" >> $GITHUB_OUTPUT
           cat /tmp/release-notes.md >> $GITHUB_OUTPUT
